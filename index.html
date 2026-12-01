@@ -1,0 +1,891 @@
+<!DOCTYPE html>
+<html lang="ja" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>GPS行動チェックインロガー</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['"Noto Sans JP"', 'Inter', 'sans-serif'],
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        * {
+            -webkit-tap-highlight-color: transparent;
+        }
+        body {
+            font-family: 'Noto Sans JP', 'Inter', sans-serif;
+            background-color: #0f172a;
+            color: #f8fafc;
+        }
+    </style>
+</head>
+<body class="min-h-screen flex flex-col justify-between pb-12 selection:bg-emerald-500 selection:text-white">
+
+    <!-- トースト通知エリア -->
+    <div id="toastContainer" class="fixed top-4 left-1/2 transform -translate-x-1/2 z-50 w-11/12 max-w-md pointer-events-none flex flex-col gap-2"></div>
+
+    <!-- カスタム確認モーダル -->
+    <div id="confirmModal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-slate-800 border border-slate-700 rounded-2xl max-w-sm w-full p-6 shadow-2xl">
+            <h3 id="confirmTitle" class="text-lg font-bold text-white mb-2">確認</h3>
+            <p id="confirmMessage" class="text-sm text-slate-300 mb-6">本当に実行しますか？</p>
+            <div class="flex gap-3 justify-end">
+                <button id="confirmCancelBtn" class="px-4 py-2.5 rounded-xl bg-slate-700 hover:bg-slate-600 text-slate-200 text-sm font-medium transition">
+                    キャンセル
+                </button>
+                <button id="confirmOkBtn" class="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-sm font-bold transition">
+                    実行する
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- メインコンテナ -->
+    <div class="max-w-lg w-full mx-auto px-4 pt-6 space-y-5">
+        
+        <!-- ヘッダー -->
+        <header class="flex items-center justify-between">
+            <div>
+                <div class="flex items-center gap-2">
+                    <span class="inline-flex h-2.5 w-2.5 rounded-full bg-emerald-400"></span>
+                    <h1 class="text-xl font-bold tracking-tight text-white">GPS行動ロガー</h1>
+                </div>
+                <p id="currentDateDisplay" class="text-xs text-slate-400 mt-0.5">読み込み中...</p>
+            </div>
+            <div class="text-right">
+                <span id="gpsStatusBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-slate-800 text-slate-300 border border-slate-700">
+                    <svg class="w-3.5 h-3.5 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                    GPS待機中
+                </span>
+            </div>
+        </header>
+
+        <!-- GPSエラー診断＆対処ガイドバナー（エラー時のみ表示） -->
+        <div id="gpsErrorGuide" class="hidden bg-rose-950/60 border border-rose-500/40 rounded-2xl p-4 space-y-2.5 text-xs">
+            <div class="flex items-start justify-between gap-2">
+                <div class="font-bold text-rose-300 flex items-center gap-1.5 text-sm">
+                    <span>⚠️</span>
+                    <span id="gpsErrorTitle">位置情報を取得できませんでした</span>
+                </div>
+                <button id="closeErrorGuideBtn" class="text-rose-400 hover:text-rose-200 p-0.5">✕</button>
+            </div>
+            <p id="gpsErrorDetail" class="text-rose-100/90 leading-relaxed"></p>
+            <div class="pt-1 flex flex-wrap gap-2">
+                <button id="switchToManualModeBtn" type="button" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 font-medium transition">
+                    ✍️ 場所名を手入力して記録する
+                </button>
+            </div>
+        </div>
+
+        <!-- 手動チェックイン＆クイックタグカード -->
+        <section class="bg-slate-800/80 border border-slate-700/80 rounded-3xl p-5 shadow-xl space-y-4">
+            <!-- クイックタグ選択 -->
+            <div>
+                <label class="block text-xs font-medium text-slate-400 mb-2">行動タグ（任意）</label>
+                <div id="tagContainer" class="flex flex-wrap gap-2">
+                    <button type="button" data-tag="移動" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">🚃 移動</button>
+                    <button type="button" data-tag="仕事・作業" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">💻 仕事・作業</button>
+                    <button type="button" data-tag="食事・カフェ" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">☕ 食事・カフェ</button>
+                    <button type="button" data-tag="買い物・用事" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">🛍️ 買い物</button>
+                    <button type="button" data-tag="運動・サウナ" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">🏃 運動・サウナ</button>
+                    <button type="button" data-tag="帰宅・休憩" class="tag-btn px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-700/70 text-slate-300 border border-slate-600/50 hover:bg-slate-700 transition">🏠 帰宅・休憩</button>
+                </div>
+            </div>
+
+            <!-- 場所名の手動入力欄（GPSが使えない・地下などの時用） -->
+            <div id="manualLocationBox" class="hidden space-y-1.5 bg-slate-900/60 p-3 rounded-2xl border border-slate-700/80">
+                <div class="flex items-center justify-between">
+                    <label for="manualPlaceInput" class="text-xs font-medium text-emerald-400">📍 場所名を手動入力（GPS不使用）</label>
+                    <button type="button" id="hideManualBoxBtn" class="text-[11px] text-slate-400 hover:text-slate-200">GPSモードに戻す</button>
+                </div>
+                <input type="text" id="manualPlaceInput" placeholder="例：渋谷駅、自宅、〇〇カフェなど" 
+                    class="w-full bg-slate-950/90 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 transition">
+            </div>
+
+            <!-- 一言メモ入力 -->
+            <div>
+                <input type="text" id="memoInput" placeholder="一言メモを入力（例：ランチ、打ち合わせなど）" 
+                    class="w-full bg-slate-900/90 border border-slate-700 rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-emerald-500 focus:ring-1 focus:ring-emerald-500 transition">
+            </div>
+
+            <!-- 大きなチェックインボタン -->
+            <div class="pt-1 space-y-2">
+                <button id="checkinBtn" type="button"
+                    class="w-full relative overflow-hidden bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 active:scale-[0.98] text-white font-bold py-4 px-6 rounded-2xl shadow-lg shadow-emerald-950/50 flex items-center justify-center gap-3 transition-all duration-150">
+                    <svg id="checkinIcon" class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                    </svg>
+                    <svg id="checkinSpinner" class="w-6 h-6 animate-spin hidden" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                    </svg>
+                    <span id="checkinBtnText" class="text-base tracking-wide">今すぐチェックイン（GPS）</span>
+                </button>
+
+                <!-- 地下・GPS不可時の切り替えリンク -->
+                <div class="text-center">
+                    <button type="button" id="toggleManualLink" class="text-xs text-slate-400 hover:text-emerald-400 underline underline-offset-4 transition">
+                        GPSを使わずに場所を手入力して記録する
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- 30分自動チェックイン設定カード -->
+        <section class="bg-slate-800/80 border border-slate-700/80 rounded-3xl p-5 shadow-lg space-y-3">
+            <div class="flex items-center justify-between">
+                <div class="flex items-center gap-3">
+                    <div class="p-2.5 rounded-xl bg-indigo-500/15 text-indigo-400 border border-indigo-500/20">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                        </svg>
+                    </div>
+                    <div>
+                        <h2 class="text-sm font-bold text-white">30分ごとの自動チェックイン</h2>
+                        <p class="text-xs text-slate-400">ONの間、30分間隔で現在地を自動記録</p>
+                    </div>
+                </div>
+                
+                <!-- トグルスイッチ -->
+                <label class="relative inline-flex items-center cursor-pointer">
+                    <input type="checkbox" id="autoCheckinToggle" class="sr-only peer">
+                    <div class="w-12 h-7 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:bg-indigo-500"></div>
+                </label>
+            </div>
+
+            <!-- 自動チェックイン稼働中のカウントダウン表示 -->
+            <div id="autoTimerPanel" class="hidden pt-2 border-t border-slate-700/70 space-y-2.5">
+                <div class="flex items-center justify-between bg-slate-900/70 rounded-xl px-3.5 py-2.5 border border-slate-700/60">
+                    <span class="text-xs text-slate-300 flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full bg-indigo-400 animate-ping"></span>
+                        次回自動記録まで
+                    </span>
+                    <span id="countdownDisplay" class="font-mono text-base font-bold text-indigo-400">30:00</span>
+                </div>
+
+                <div class="flex items-center justify-between px-1">
+                    <span class="text-xs text-slate-400">自動記録時に小さな通知音を鳴らす</span>
+                    <input type="checkbox" id="soundToggle" checked class="w-4 h-4 rounded accent-indigo-500 bg-slate-700 border-slate-600">
+                </div>
+
+                <div class="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 text-xs text-amber-200/90 leading-relaxed">
+                    <strong class="font-bold text-amber-300">📱 iPhoneでの自動記録について：</strong><br>
+                    Safariの仕様上、画面ロック中はタイマーが一時停止しますが、画面を開き直したタイミングで30分以上経過していれば自動で補完記録します。
+                </div>
+            </div>
+        </section>
+
+        <!-- 出力・連携アクションバー -->
+        <section class="space-y-2.5">
+            <button id="copyForAiBtn" type="button"
+                class="w-full bg-slate-800 hover:bg-slate-750 active:scale-[0.99] border border-emerald-500/40 text-emerald-300 font-bold py-3.5 px-4 rounded-2xl shadow-md flex items-center justify-center gap-2 transition">
+                <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"></path>
+                </svg>
+                <span>日次ログ用にコピー（Gemini貼り付け用）</span>
+            </button>
+
+            <div class="grid grid-cols-2 gap-2.5">
+                <button id="exportJsonBtn" type="button"
+                    class="bg-slate-800/80 hover:bg-slate-800 border border-slate-700 text-slate-300 text-xs font-medium py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition">
+                    <svg class="w-4 h-4 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
+                    JSON保存
+                </button>
+                <button id="clearTodayBtn" type="button"
+                    class="bg-slate-800/80 hover:bg-rose-950/40 border border-slate-700 hover:border-rose-800/60 text-slate-400 hover:text-rose-300 text-xs font-medium py-2.5 px-3 rounded-xl flex items-center justify-center gap-1.5 transition">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
+                    今日のログをクリア
+                </button>
+            </div>
+        </section>
+
+        <!-- 本日のチェックイン履歴タイムライン -->
+        <section class="space-y-3 pt-2">
+            <div class="flex items-center justify-between px-1">
+                <h2 class="text-sm font-bold text-slate-200 flex items-center gap-2">
+                    <span>本日の行動タイムライン</span>
+                    <span id="logCountBadge" class="px-2 py-0.5 text-xs rounded-full bg-slate-800 text-emerald-400 border border-slate-700">0件</span>
+                </h2>
+                <input type="date" id="dateFilterInput" class="bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-300 focus:outline-none focus:border-emerald-500">
+            </div>
+
+            <div id="timelineContainer" class="space-y-3"></div>
+        </section>
+
+    </div>
+
+    <script>
+        const STORAGE_KEY = 'gps_checkin_logs_v1';
+        const AUTO_INTERVAL_MS = 30 * 60 * 1000;
+
+        let logs = [];
+        let selectedTag = '';
+        let isManualLocationMode = false;
+        let autoCheckinEnabled = false;
+        let nextCheckinTimestamp = null;
+        let timerIntervalId = null;
+        let wakeLock = null;
+        let selectedDateStr = getTodayDateString();
+
+        // DOM要素
+        const currentDateDisplay = document.getElementById('currentDateDisplay');
+        const gpsStatusBadge = document.getElementById('gpsStatusBadge');
+        const gpsErrorGuide = document.getElementById('gpsErrorGuide');
+        const gpsErrorTitle = document.getElementById('gpsErrorTitle');
+        const gpsErrorDetail = document.getElementById('gpsErrorDetail');
+        const closeErrorGuideBtn = document.getElementById('closeErrorGuideBtn');
+        const switchToManualModeBtn = document.getElementById('switchToManualModeBtn');
+        const manualLocationBox = document.getElementById('manualLocationBox');
+        const manualPlaceInput = document.getElementById('manualPlaceInput');
+        const hideManualBoxBtn = document.getElementById('hideManualBoxBtn');
+        const toggleManualLink = document.getElementById('toggleManualLink');
+
+        const tagButtons = document.querySelectorAll('.tag-btn');
+        const memoInput = document.getElementById('memoInput');
+        const checkinBtn = document.getElementById('checkinBtn');
+        const checkinIcon = document.getElementById('checkinIcon');
+        const checkinSpinner = document.getElementById('checkinSpinner');
+        const checkinBtnText = document.getElementById('checkinBtnText');
+        const autoCheckinToggle = document.getElementById('autoCheckinToggle');
+        const autoTimerPanel = document.getElementById('autoTimerPanel');
+        const countdownDisplay = document.getElementById('countdownDisplay');
+        const soundToggle = document.getElementById('soundToggle');
+        const copyForAiBtn = document.getElementById('copyForAiBtn');
+        const exportJsonBtn = document.getElementById('exportJsonBtn');
+        const clearTodayBtn = document.getElementById('clearTodayBtn');
+        const timelineContainer = document.getElementById('timelineContainer');
+        const logCountBadge = document.getElementById('logCountBadge');
+        const dateFilterInput = document.getElementById('dateFilterInput');
+
+        function init() {
+            updateHeaderDate();
+            dateFilterInput.value = selectedDateStr;
+            loadLogsFromStorage();
+            renderTimeline();
+            setupEventListeners();
+            document.addEventListener('visibilitychange', handleVisibilityChange);
+        }
+
+        function getTodayDateString() {
+            const now = new Date();
+            const y = now.getFullYear();
+            const m = String(now.getMonth() + 1).padStart(2, '0');
+            const d = String(now.getDate()).padStart(2, '0');
+            return `${y}-${m}-${d}`;
+        }
+
+        function updateHeaderDate() {
+            const now = new Date();
+            const options = { year: 'numeric', month: 'long', day: 'numeric', weekday: 'short' };
+            currentDateDisplay.textContent = now.toLocaleDateString('ja-JP', options);
+        }
+
+        function setManualMode(enabled) {
+            isManualLocationMode = enabled;
+            if (enabled) {
+                manualLocationBox.classList.remove('hidden');
+                toggleManualLink.classList.add('hidden');
+                gpsErrorGuide.classList.add('hidden');
+                checkinBtnText.textContent = '手入力した場所でチェックイン';
+                manualPlaceInput.focus();
+            } else {
+                manualLocationBox.classList.add('hidden');
+                toggleManualLink.classList.remove('hidden');
+                checkinBtnText.textContent = '今すぐチェックイン（GPS）';
+            }
+        }
+
+        function setupEventListeners() {
+            tagButtons.forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const tag = btn.getAttribute('data-tag');
+                    if (selectedTag === tag) {
+                        selectedTag = '';
+                        btn.classList.remove('bg-emerald-600', 'text-white', 'border-emerald-400');
+                        btn.classList.add('bg-slate-700/70', 'text-slate-300', 'border-slate-600/50');
+                    } else {
+                        tagButtons.forEach(b => {
+                            b.classList.remove('bg-emerald-600', 'text-white', 'border-emerald-400');
+                            b.classList.add('bg-slate-700/70', 'text-slate-300', 'border-slate-600/50');
+                        });
+                        selectedTag = tag;
+                        btn.classList.remove('bg-slate-700/70', 'text-slate-300', 'border-slate-600/50');
+                        btn.classList.add('bg-emerald-600', 'text-white', 'border-emerald-400');
+                    }
+                });
+            });
+
+            checkinBtn.addEventListener('click', () => {
+                if (isManualLocationMode) {
+                    performManualPlaceCheckin();
+                } else {
+                    performCheckin('manual');
+                }
+            });
+
+            toggleManualLink.addEventListener('click', () => setManualMode(true));
+            switchToManualModeBtn.addEventListener('click', () => setManualMode(true));
+            hideManualBoxBtn.addEventListener('click', () => setManualMode(false));
+            closeErrorGuideBtn.addEventListener('click', () => gpsErrorGuide.classList.add('hidden'));
+
+            autoCheckinToggle.addEventListener('change', (e) => {
+                if (e.target.checked) {
+                    startAutoCheckin();
+                } else {
+                    stopAutoCheckin();
+                }
+            });
+
+            dateFilterInput.addEventListener('change', (e) => {
+                selectedDateStr = e.target.value || getTodayDateString();
+                renderTimeline();
+            });
+
+            copyForAiBtn.addEventListener('click', copyFormattedLogsForGemini);
+            exportJsonBtn.addEventListener('click', exportLogsAsJson);
+
+            clearTodayBtn.addEventListener('click', () => {
+                const targetLogs = logs.filter(l => l.dateStr === selectedDateStr);
+                if (targetLogs.length === 0) {
+                    showToast('削除するログがありません', 'info');
+                    return;
+                }
+                showConfirmModal(
+                    'ログの削除',
+                    `${selectedDateStr} のチェックイン履歴（${targetLogs.length}件）をすべて削除しますか？`,
+                    () => {
+                        logs = logs.filter(l => l.dateStr !== selectedDateStr);
+                        saveLogsToStorage();
+                        renderTimeline();
+                        showToast('指定日のログを削除しました', 'success');
+                    }
+                );
+            });
+        }
+
+        // GPSなし・手動場所名でのチェックイン
+        function performManualPlaceCheckin() {
+            const placeName = manualPlaceInput.value.trim();
+            if (!placeName) {
+                showToast('場所名を入力してください（例：渋谷駅、自宅など）', 'error');
+                manualPlaceInput.focus();
+                return;
+            }
+
+            const now = new Date();
+            const dateStr = getTodayDateString();
+            const timeStr = now.toTimeString().slice(0, 5);
+
+            const newEntry = {
+                id: Date.now().toString(),
+                dateStr,
+                timeStr,
+                timestamp: now.toISOString(),
+                lat: null,
+                lng: null,
+                accuracy: null,
+                address: placeName,
+                tag: selectedTag || '手入力',
+                memo: memoInput.value.trim(),
+                type: 'manual_text'
+            };
+
+            logs.unshift(newEntry);
+            saveLogsToStorage();
+            if (selectedDateStr === dateStr) renderTimeline();
+
+            manualPlaceInput.value = '';
+            memoInput.value = '';
+            showToast(`「${placeName}」を記録しました (${timeStr})`, 'success');
+        }
+
+        // GPSチェックイン実行処理（高精度→標準精度の自動フォールバック付き）
+        async function performCheckin(triggerType = 'manual') {
+            gpsErrorGuide.classList.add('hidden');
+
+            // 環境チェック：非HTTPS環境
+            if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+                showDetailedGpsError(
+                    'HTTPS環境ではないためGPSがブロックされています',
+                    'ブラウザのセキュリティ仕様により、位置情報はHTTPS（暗号化通信）のURLでのみ動作します。スマホで使う場合は、GitHub PagesやNetlifyなどにアップロードするか、下の「場所名を手入力」をご利用ください。'
+                );
+                updateGpsStatus('HTTPS必須', 'rose');
+                return;
+            }
+
+            if (!navigator.geolocation) {
+                showDetailedGpsError(
+                    '位置情報に非対応のブラウザです',
+                    'お使いのブラウザはGPS機能に対応していません。場所名の手入力をご利用ください。'
+                );
+                return;
+            }
+
+            setLoadingState(true);
+            updateGpsStatus('高精度GPS測位中...', 'amber');
+
+            try {
+                // 2段階測位（まず高精度、失敗したらWi-Fi等の標準精度にフォールバック）
+                const position = await getCurrentPositionWithFallback();
+                const { latitude, longitude, accuracy } = position.coords;
+                const now = new Date();
+                const dateStr = getTodayDateString();
+                const timeStr = now.toTimeString().slice(0, 5);
+
+                updateGpsStatus('住所を取得中...', 'amber');
+                const address = await fetchAddressFromCoords(latitude, longitude);
+
+                let memoText = memoInput.value.trim();
+                let tagText = selectedTag;
+
+                if (triggerType === 'auto') {
+                    tagText = tagText || '自動記録';
+                    memoText = memoText ? `${memoText}（30分定期）` : '30分定期チェックイン';
+                }
+
+                const newEntry = {
+                    id: Date.now().toString(),
+                    dateStr,
+                    timeStr,
+                    timestamp: now.toISOString(),
+                    lat: Number(latitude.toFixed(6)),
+                    lng: Number(longitude.toFixed(6)),
+                    accuracy: Math.round(accuracy),
+                    address: address || '住所取得不可（座標のみ記録）',
+                    tag: tagText,
+                    memo: memoText,
+                    type: triggerType
+                };
+
+                logs.unshift(newEntry);
+                saveLogsToStorage();
+
+                if (selectedDateStr === dateStr) renderTimeline();
+
+                if (triggerType === 'manual') {
+                    memoInput.value = '';
+                } else if (soundToggle.checked) {
+                    playSoftChime();
+                }
+
+                updateGpsStatus(`精度 ±${Math.round(accuracy)}m`, 'emerald');
+                showToast(
+                    triggerType === 'auto' ? `自動チェックイン完了 (${timeStr})` : `チェックインしました！ (${timeStr})`,
+                    'success'
+                );
+
+            } catch (error) {
+                console.error('GPS Error:', error);
+                handleGpsError(error);
+            } finally {
+                setLoadingState(false);
+            }
+        }
+
+        // 高精度→標準精度フォールバック測位
+        function getCurrentPositionWithFallback() {
+            return new Promise((resolve, reject) => {
+                // 第1段階：高精度（GPS）
+                navigator.geolocation.getCurrentPosition(
+                    resolve,
+                    (highAccErr) => {
+                        // 権限拒否（code 1）の場合はフォールバックせず即エラー
+                        if (highAccErr.code === 1) {
+                            reject(highAccErr);
+                            return;
+                        }
+                        // タイムアウトや測位不可なら第2段階（Wi-Fi・基地局ベース）へ自動切替
+                        updateGpsStatus('標準精度で再測位中...', 'amber');
+                        navigator.geolocation.getCurrentPosition(
+                            resolve,
+                            (lowAccErr) => reject(lowAccErr),
+                            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
+                        );
+                    },
+                    { enableHighAccuracy: true, timeout: 7000, maximumAge: 10000 }
+                );
+            });
+        }
+
+        // エラー原因を詳しく診断して表示
+        function handleGpsError(error) {
+            updateGpsStatus('測位エラー', 'rose');
+            const msg = (error.message || '').toLowerCase();
+            const isInIframe = window.self !== window.top;
+
+            if (msg.includes('permissions policy') || msg.includes('feature policy') || (isInIframe && error.code === 1)) {
+                showDetailedGpsError(
+                    'プレビュー画面の制限でGPSがブロックされています',
+                    '現在、アプリのプレビュー枠（iframe）内で開いているため、セキュリティ制限により位置情報にアクセスできません。実際にGPSを使うには、このHTMLを保存してHTTPSサーバー（GitHub Pagesなど）から開いてください。この画面で試す場合は「場所名を手入力」をご利用ください。'
+                );
+            } else if (error.code === 1) {
+                showDetailedGpsError(
+                    '位置情報の利用が許可されていません',
+                    'スマホの「設定 ＞ プライバシーとセキュリティ ＞ 位置情報サービス ＞ Safari（またはブラウザ）」が許可になっているか確認してください。'
+                );
+            } else if (error.code === 2) {
+                showDetailedGpsError(
+                    '現在地を特定できませんでした（電波不良）',
+                    '屋内や地下などGPS電波が届きにくい場所にいる可能性があります。窓際に移動して再試行するか、場所名を手入力してください。'
+                );
+            } else if (error.code === 3) {
+                showDetailedGpsError(
+                    '位置情報の取得がタイムアウトしました',
+                    'GPSおよびネットワーク測位に時間がかかりすぎました。通信環境を確認してもう一度お試しください。'
+                );
+            } else {
+                showDetailedGpsError(
+                    '位置情報の取得に失敗しました',
+                    `エラー詳細: ${error.message || '不明なエラー'}`
+                );
+            }
+            showToast('位置情報を取得できませんでした（上部の案内を確認）', 'error');
+        }
+
+        function showDetailedGpsError(title, detail) {
+            gpsErrorTitle.textContent = title;
+            gpsErrorDetail.textContent = detail;
+            gpsErrorGuide.classList.remove('hidden');
+        }
+
+        // OpenStreetMap Nominatim による逆ジオコーディング
+        async function fetchAddressFromCoords(lat, lng) {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 5000);
+                const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=ja`;
+                
+                const response = await fetch(url, {
+                    signal: controller.signal,
+                    headers: { 'User-Agent': 'GPSDailyCheckinLogger/1.1' }
+                });
+                clearTimeout(timeoutId);
+
+                if (!response.ok) return null;
+                const data = await response.json();
+                
+                if (data && data.address) {
+                    const addr = data.address;
+                    const pref = addr.province || addr.state || '';
+                    const city = addr.city || addr.ward || addr.town || addr.village || '';
+                    const suburb = addr.suburb || addr.neighbourhood || addr.quarter || '';
+                    const road = addr.road || '';
+                    const poi = addr.amenity || addr.shop || addr.building || '';
+                    const formatted = [pref, city, suburb, road, poi].filter(Boolean).join(' ');
+                    return formatted || data.display_name.split(',')[0];
+                }
+                return null;
+            } catch (e) {
+                return null;
+            }
+        }
+
+        // --- 30分自動チェックイン制御 ---
+        async function startAutoCheckin() {
+            autoCheckinEnabled = true;
+            autoTimerPanel.classList.remove('hidden');
+            nextCheckinTimestamp = Date.now() + AUTO_INTERVAL_MS;
+            showToast('30分ごとの自動チェックインを開始しました', 'info');
+            performCheckin('auto');
+            requestWakeLock();
+
+            if (timerIntervalId) clearInterval(timerIntervalId);
+            timerIntervalId = setInterval(updateAutoTimerTick, 1000);
+            updateAutoTimerTick();
+        }
+
+        function stopAutoCheckin() {
+            autoCheckinEnabled = false;
+            autoTimerPanel.classList.add('hidden');
+            nextCheckinTimestamp = null;
+            if (timerIntervalId) {
+                clearInterval(timerIntervalId);
+                timerIntervalId = null;
+            }
+            releaseWakeLock();
+            showToast('自動チェックインを停止しました', 'info');
+        }
+
+        function updateAutoTimerTick() {
+            if (!autoCheckinEnabled || !nextCheckinTimestamp) return;
+            const now = Date.now();
+            const remainingMs = nextCheckinTimestamp - now;
+
+            if (remainingMs <= 0) {
+                nextCheckinTimestamp = now + AUTO_INTERVAL_MS;
+                performCheckin('auto');
+                countdownDisplay.textContent = '30:00';
+            } else {
+                const totalSeconds = Math.ceil(remainingMs / 1000);
+                const mins = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
+                const secs = String(totalSeconds % 60).padStart(2, '0');
+                countdownDisplay.textContent = `${mins}:${secs}`;
+            }
+        }
+
+        function handleVisibilityChange() {
+            if (document.visibilityState === 'visible' && autoCheckinEnabled) {
+                requestWakeLock();
+                if (nextCheckinTimestamp && Date.now() >= nextCheckinTimestamp) {
+                    nextCheckinTimestamp = Date.now() + AUTO_INTERVAL_MS;
+                    performCheckin('auto');
+                }
+            }
+        }
+
+        async function requestWakeLock() {
+            if ('wakeLock' in navigator) {
+                try { wakeLock = await navigator.wakeLock.request('screen'); } catch (err) {}
+            }
+        }
+
+        function releaseWakeLock() {
+            if (wakeLock !== null) {
+                wakeLock.release().then(() => { wakeLock = null; });
+            }
+        }
+
+        function playSoftChime() {
+            try {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                const ctx = new AudioCtx();
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(587.33, ctx.currentTime);
+                osc.frequency.exponentialRampToValueAtTime(880, ctx.currentTime + 0.15);
+                gain.gain.setValueAtTime(0.15, ctx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
+                osc.connect(gain);
+                gain.connect(ctx.destination);
+                osc.start();
+                osc.stop(ctx.currentTime + 0.5);
+            } catch (e) {}
+        }
+
+        // --- データ永続化＆描画 ---
+        function saveLogsToStorage() {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(logs)); } catch (e) {}
+        }
+
+        function loadLogsFromStorage() {
+            try {
+                const raw = localStorage.getItem(STORAGE_KEY);
+                if (raw) logs = JSON.parse(raw);
+            } catch (e) { logs = []; }
+        }
+
+        function renderTimeline() {
+            const filteredLogs = logs.filter(item => item.dateStr === selectedDateStr);
+            logCountBadge.textContent = `${filteredLogs.length}件`;
+
+            if (filteredLogs.length === 0) {
+                timelineContainer.innerHTML = `
+                    <div class="bg-slate-800/40 border border-dashed border-slate-700 rounded-2xl p-8 text-center">
+                        <p class="text-sm text-slate-400">この日のチェックイン記録はまだありません。</p>
+                        <p class="text-xs text-slate-500 mt-1">上のボタンから記録を開始しましょう。</p>
+                    </div>
+                `;
+                return;
+            }
+
+            timelineContainer.innerHTML = filteredLogs.map(item => {
+                const hasCoords = item.lat !== null && item.lng !== null;
+                const mapUrl = hasCoords ? `https://www.google.com/maps?q=${item.lat},${item.lng}` : '';
+                const isAuto = item.type === 'auto';
+                const badgeClass = isAuto 
+                    ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' 
+                    : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
+
+                return `
+                    <div class="bg-slate-800/90 border border-slate-700/80 rounded-2xl p-4 shadow-sm flex flex-col gap-2 relative">
+                        <div class="flex items-center justify-between">
+                            <div class="flex items-center gap-2">
+                                <span class="font-mono text-base font-bold text-white">${item.timeStr}</span>
+                                ${item.tag ? `<span class="px-2 py-0.5 rounded-md text-xs font-medium border ${badgeClass}">${escapeHtml(item.tag)}</span>` : ''}
+                            </div>
+                            <div class="flex items-center gap-2">
+                                ${hasCoords ? `
+                                    <a href="${mapUrl}" target="_blank" rel="noopener noreferrer" 
+                                       class="text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1 bg-sky-950/50 px-2.5 py-1 rounded-lg border border-sky-800/50">
+                                        <span>地図</span>
+                                        <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"></path></svg>
+                                    </a>
+                                ` : `<span class="text-[11px] text-slate-500 bg-slate-900 px-2 py-0.5 rounded-md">手入力</span>`}
+                                <button onclick="deleteSingleLog('${item.id}')" title="削除" class="text-slate-500 hover:text-rose-400 p-1 transition">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="text-sm text-slate-200 font-medium leading-snug">
+                            📍 ${escapeHtml(item.address)}
+                        </div>
+
+                        ${item.memo ? `
+                            <div class="text-xs text-slate-300 bg-slate-900/70 px-3 py-2 rounded-xl border border-slate-700/50">
+                                📝 ${escapeHtml(item.memo)}
+                            </div>
+                        ` : ''}
+
+                        ${hasCoords ? `
+                            <div class="text-[11px] font-mono text-slate-500 flex items-center justify-between pt-0.5">
+                                <span>${item.lat}, ${item.lng}</span>
+                                <span>精度: ±${item.accuracy}m</span>
+                            </div>
+                        ` : ''}
+                    </div>
+                `;
+            }).join('');
+        }
+
+        window.deleteSingleLog = function(id) {
+            logs = logs.filter(item => item.id !== id);
+            saveLogsToStorage();
+            renderTimeline();
+            showToast('1件の記録を削除しました', 'info');
+        };
+
+        function copyFormattedLogsForGemini() {
+            const targetLogs = logs.filter(item => item.dateStr === selectedDateStr).slice().reverse();
+            if (targetLogs.length === 0) {
+                showToast('コピーするログがありません', 'error');
+                return;
+            }
+
+            let text = `【GPS行動チェックイン履歴：${selectedDateStr}】\n`;
+            text += `以下の移動・滞在履歴をもとに今日の行動ログを作成してください。\n\n`;
+
+            targetLogs.forEach(item => {
+                const tagPart = item.tag ? `[${item.tag}] ` : '';
+                const memoPart = item.memo ? ` / メモ: ${item.memo}` : '';
+                if (item.lat !== null && item.lng !== null) {
+                    const mapUrl = `https://www.google.com/maps?q=${item.lat},${item.lng}`;
+                    text += `- ${item.timeStr} ${tagPart}${item.address}${memoPart}\n  (座標: ${item.lat}, ${item.lng} | Map: ${mapUrl})\n`;
+                } else {
+                    text += `- ${item.timeStr} ${tagPart}${item.address}${memoPart} (手入力)\n`;
+                }
+            });
+
+            const textArea = document.createElement('textarea');
+            textArea.value = text;
+            textArea.style.position = 'fixed';
+            textArea.style.left = '-9999px';
+            document.body.appendChild(textArea);
+            textArea.select();
+
+            try {
+                document.execCommand('copy');
+                showToast(`Gemini用に${targetLogs.length}件の履歴をコピーしました！`, 'success');
+            } catch (err) {
+                showToast('コピーに失敗しました', 'error');
+            } finally {
+                document.body.removeChild(textArea);
+            }
+        }
+
+        function exportLogsAsJson() {
+            const targetLogs = logs.filter(item => item.dateStr === selectedDateStr);
+            if (targetLogs.length === 0) {
+                showToast('出力するログがありません', 'error');
+                return;
+            }
+            const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(targetLogs, null, 2));
+            const downloadAnchor = document.createElement('a');
+            downloadAnchor.setAttribute("href", dataStr);
+            downloadAnchor.setAttribute("download", `gps_log_${selectedDateStr}.json`);
+            document.body.appendChild(downloadAnchor);
+            downloadAnchor.click();
+            downloadAnchor.remove();
+            showToast('JSONファイルを保存しました', 'success');
+        }
+
+        function setLoadingState(isLoading) {
+            checkinBtn.disabled = isLoading;
+            if (isLoading) {
+                checkinBtn.classList.add('opacity-80', 'cursor-not-allowed');
+                checkinIcon.classList.add('hidden');
+                checkinSpinner.classList.remove('hidden');
+                checkinBtnText.textContent = '現在地を取得中...';
+            } else {
+                checkinBtn.classList.remove('opacity-80', 'cursor-not-allowed');
+                checkinIcon.classList.remove('hidden');
+                checkinSpinner.classList.add('hidden');
+                checkinBtnText.textContent = isManualLocationMode ? '手入力した場所でチェックイン' : '今すぐチェックイン（GPS）';
+            }
+        }
+
+        function updateGpsStatus(text, color) {
+            const colorMap = { emerald: 'text-emerald-400', amber: 'text-amber-400', rose: 'text-rose-400' };
+            const iconColor = colorMap[color] || 'text-emerald-400';
+            gpsStatusBadge.innerHTML = `
+                <svg class="w-3.5 h-3.5 ${iconColor}" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path>
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path>
+                </svg>
+                ${escapeHtml(text)}
+            `;
+        }
+
+        function showToast(message, type = 'info') {
+            const container = document.getElementById('toastContainer');
+            const toast = document.createElement('div');
+            const styles = {
+                success: 'bg-emerald-900/95 border-emerald-500/60 text-emerald-100',
+                error: 'bg-rose-900/95 border-rose-500/60 text-rose-100',
+                info: 'bg-slate-800/95 border-slate-600 text-slate-100'
+            };
+            toast.className = `px-4 py-3 rounded-2xl border shadow-xl text-xs font-medium backdrop-blur-md transition-all duration-300 transform translate-y-0 opacity-100 ${styles[type] || styles.info}`;
+            toast.textContent = message;
+            container.appendChild(toast);
+
+            setTimeout(() => {
+                toast.classList.add('opacity-0', '-translate-y-2');
+                setTimeout(() => toast.remove(), 300);
+            }, 3200);
+        }
+
+        function showConfirmModal(title, message, onConfirm) {
+            const modal = document.getElementById('confirmModal');
+            document.getElementById('confirmTitle').textContent = title;
+            document.getElementById('confirmMessage').textContent = message;
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            const cleanup = () => {
+                modal.classList.add('hidden');
+                modal.classList.remove('flex');
+            };
+
+            document.getElementById('confirmCancelBtn').onclick = cleanup;
+            document.getElementById('confirmOkBtn').onclick = () => {
+                cleanup();
+                onConfirm();
+            };
+        }
+
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str)
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;')
+                .replace(/'/g, '&#039;');
+        }
+
+        window.onload = init;
+    </script>
+</body>
+</html>

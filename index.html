@@ -153,7 +153,7 @@
                     </div>
                     <div>
                         <h2 class="text-sm font-bold text-white">30分ごとの自動チェックイン</h2>
-                        <p class="text-xs text-slate-400">ONの間、30分間隔で現在地を自動記録</p>
+                        <p class="text-xs text-slate-400">ON状態を記憶・再表示時に自動復旧</p>
                     </div>
                 </div>
                 
@@ -179,9 +179,15 @@
                     <input type="checkbox" id="soundToggle" checked class="w-4 h-4 rounded accent-indigo-500 bg-slate-700 border-slate-600">
                 </div>
 
-                <div class="bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 text-xs text-amber-200/90 leading-relaxed">
-                    <strong class="font-bold text-amber-300">📱 iPhoneでの自動記録について：</strong><br>
-                    Safariの仕様上、画面ロック中はタイマーが一時停止しますが、画面を開き直したタイミングで30分以上経過していれば自動で補完記録します。
+                <div class="bg-indigo-950/50 border border-indigo-500/30 rounded-xl p-3 text-xs text-indigo-200/90 leading-relaxed space-y-2">
+                    <div>
+                        <strong class="font-bold text-indigo-300">💡 途切れにくくするコツ：</strong><br>
+                        画面ロック中にブラウザがリセットされても、次回このページを開いた瞬間に30分以上経っていれば自動で記録＆タイマーが継続されます。
+                    </div>
+                    <button type="button" id="copyShortcutUrlBtn" class="w-full py-2 px-3 rounded-lg bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-400/40 text-indigo-200 font-medium text-xs transition flex items-center justify-center gap-1.5">
+                        <span>🔗</span>
+                        <span>開くだけで即記録するURLをコピー（ショートカット用）</span>
+                    </button>
                 </div>
             </div>
         </section>
@@ -227,6 +233,7 @@
 
     <script>
         const STORAGE_KEY = 'gps_checkin_logs_v1';
+        const AUTO_STATE_KEY = 'gps_checkin_auto_state_v1';
         const AUTO_INTERVAL_MS = 30 * 60 * 1000;
 
         let logs = [];
@@ -237,6 +244,7 @@
         let timerIntervalId = null;
         let wakeLock = null;
         let selectedDateStr = getTodayDateString();
+        let isCheckingIn = false;
 
         // DOM要素
         const currentDateDisplay = document.getElementById('currentDateDisplay');
@@ -261,6 +269,7 @@
         const autoTimerPanel = document.getElementById('autoTimerPanel');
         const countdownDisplay = document.getElementById('countdownDisplay');
         const soundToggle = document.getElementById('soundToggle');
+        const copyShortcutUrlBtn = document.getElementById('copyShortcutUrlBtn');
         const copyForAiBtn = document.getElementById('copyForAiBtn');
         const exportJsonBtn = document.getElementById('exportJsonBtn');
         const clearTodayBtn = document.getElementById('clearTodayBtn');
@@ -274,7 +283,25 @@
             loadLogsFromStorage();
             renderTimeline();
             setupEventListeners();
+            
+            // URLパラメータ ?checkin=1 で開かれた場合の即チェックイン処理
+            const urlParams = new URLSearchParams(window.location.search);
+            const triggerByUrl = urlParams.get('checkin') === '1';
+
+            // 保存されていた自動タイマー状態を復元
+            restoreAutoCheckinState(triggerByUrl);
+
+            if (triggerByUrl) {
+                // リロード時の二重記録を防ぐためURLパラメータを消去
+                if (window.history && window.history.replaceState) {
+                    const cleanUrl = window.location.origin + window.location.pathname;
+                    window.history.replaceState({}, document.title, cleanUrl);
+                }
+                performCheckin('shortcut');
+            }
+
             document.addEventListener('visibilitychange', handleVisibilityChange);
+            window.addEventListener('focus', handleVisibilityChange);
         }
 
         function getTodayDateString() {
@@ -341,10 +368,19 @@
 
             autoCheckinToggle.addEventListener('change', (e) => {
                 if (e.target.checked) {
-                    startAutoCheckin();
+                    startAutoCheckin(true);
                 } else {
                     stopAutoCheckin();
                 }
+            });
+
+            soundToggle.addEventListener('change', () => {
+                saveAutoState();
+            });
+
+            copyShortcutUrlBtn.addEventListener('click', () => {
+                const shortcutUrl = `${window.location.origin}${window.location.pathname}?checkin=1`;
+                copyTextToClipboard(shortcutUrl, 'ショートカット連携用URLをコピーしました！');
             });
 
             dateFilterInput.addEventListener('change', (e) => {
@@ -410,33 +446,30 @@
             showToast(`「${placeName}」を記録しました (${timeStr})`, 'success');
         }
 
-        // GPSチェックイン実行処理（高精度→標準精度の自動フォールバック付き）
+        // GPSチェックイン実行処理
         async function performCheckin(triggerType = 'manual') {
+            if (isCheckingIn) return;
             gpsErrorGuide.classList.add('hidden');
 
-            // 環境チェック：非HTTPS環境
             if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
                 showDetailedGpsError(
                     'HTTPS環境ではないためGPSがブロックされています',
-                    'ブラウザのセキュリティ仕様により、位置情報はHTTPS（暗号化通信）のURLでのみ動作します。スマホで使う場合は、GitHub PagesやNetlifyなどにアップロードするか、下の「場所名を手入力」をご利用ください。'
+                    'ブラウザのセキュリティ仕様により、位置情報はHTTPSのURLでのみ動作します。'
                 );
                 updateGpsStatus('HTTPS必須', 'rose');
                 return;
             }
 
             if (!navigator.geolocation) {
-                showDetailedGpsError(
-                    '位置情報に非対応のブラウザです',
-                    'お使いのブラウザはGPS機能に対応していません。場所名の手入力をご利用ください。'
-                );
+                showDetailedGpsError('位置情報に非対応のブラウザです', '場所名の手入力をご利用ください。');
                 return;
             }
 
+            isCheckingIn = true;
             setLoadingState(true);
             updateGpsStatus('高精度GPS測位中...', 'amber');
 
             try {
-                // 2段階測位（まず高精度、失敗したらWi-Fi等の標準精度にフォールバック）
                 const position = await getCurrentPositionWithFallback();
                 const { latitude, longitude, accuracy } = position.coords;
                 const now = new Date();
@@ -452,6 +485,9 @@
                 if (triggerType === 'auto') {
                     tagText = tagText || '自動記録';
                     memoText = memoText ? `${memoText}（30分定期）` : '30分定期チェックイン';
+                } else if (triggerType === 'shortcut') {
+                    tagText = tagText || 'クイック記録';
+                    memoText = memoText || 'ショートカット起動';
                 }
 
                 const newEntry = {
@@ -480,32 +516,31 @@
                 }
 
                 updateGpsStatus(`精度 ±${Math.round(accuracy)}m`, 'emerald');
-                showToast(
-                    triggerType === 'auto' ? `自動チェックイン完了 (${timeStr})` : `チェックインしました！ (${timeStr})`,
-                    'success'
-                );
+                const toastMsg = triggerType === 'auto'
+                    ? `自動チェックイン完了 (${timeStr})`
+                    : triggerType === 'shortcut'
+                    ? `クイックチェックイン完了！ (${timeStr})`
+                    : `チェックインしました！ (${timeStr})`;
+                showToast(toastMsg, 'success');
 
             } catch (error) {
                 console.error('GPS Error:', error);
                 handleGpsError(error);
             } finally {
+                isCheckingIn = false;
                 setLoadingState(false);
             }
         }
 
-        // 高精度→標準精度フォールバック測位
         function getCurrentPositionWithFallback() {
             return new Promise((resolve, reject) => {
-                // 第1段階：高精度（GPS）
                 navigator.geolocation.getCurrentPosition(
                     resolve,
                     (highAccErr) => {
-                        // 権限拒否（code 1）の場合はフォールバックせず即エラー
                         if (highAccErr.code === 1) {
                             reject(highAccErr);
                             return;
                         }
-                        // タイムアウトや測位不可なら第2段階（Wi-Fi・基地局ベース）へ自動切替
                         updateGpsStatus('標準精度で再測位中...', 'amber');
                         navigator.geolocation.getCurrentPosition(
                             resolve,
@@ -518,7 +553,6 @@
             });
         }
 
-        // エラー原因を詳しく診断して表示
         function handleGpsError(error) {
             updateGpsStatus('測位エラー', 'rose');
             const msg = (error.message || '').toLowerCase();
@@ -527,7 +561,7 @@
             if (msg.includes('permissions policy') || msg.includes('feature policy') || (isInIframe && error.code === 1)) {
                 showDetailedGpsError(
                     'プレビュー画面の制限でGPSがブロックされています',
-                    '現在、アプリのプレビュー枠（iframe）内で開いているため、セキュリティ制限により位置情報にアクセスできません。実際にGPSを使うには、このHTMLを保存してHTTPSサーバー（GitHub Pagesなど）から開いてください。この画面で試す場合は「場所名を手入力」をご利用ください。'
+                    'GitHub PagesなどのHTTPS URLから開いてください。'
                 );
             } else if (error.code === 1) {
                 showDetailedGpsError(
@@ -537,20 +571,17 @@
             } else if (error.code === 2) {
                 showDetailedGpsError(
                     '現在地を特定できませんでした（電波不良）',
-                    '屋内や地下などGPS電波が届きにくい場所にいる可能性があります。窓際に移動して再試行するか、場所名を手入力してください。'
+                    '屋内や地下にいる可能性があります。窓際に移動して再試行するか、場所名を手入力してください。'
                 );
             } else if (error.code === 3) {
                 showDetailedGpsError(
                     '位置情報の取得がタイムアウトしました',
-                    'GPSおよびネットワーク測位に時間がかかりすぎました。通信環境を確認してもう一度お試しください。'
+                    '通信環境を確認してもう一度お試しください。'
                 );
             } else {
-                showDetailedGpsError(
-                    '位置情報の取得に失敗しました',
-                    `エラー詳細: ${error.message || '不明なエラー'}`
-                );
+                showDetailedGpsError('位置情報の取得に失敗しました', `詳細: ${error.message || '不明なエラー'}`);
             }
-            showToast('位置情報を取得できませんでした（上部の案内を確認）', 'error');
+            showToast('位置情報を取得できませんでした', 'error');
         }
 
         function showDetailedGpsError(title, detail) {
@@ -559,22 +590,18 @@
             gpsErrorGuide.classList.remove('hidden');
         }
 
-        // OpenStreetMap Nominatim による逆ジオコーディング
         async function fetchAddressFromCoords(lat, lng) {
             try {
                 const controller = new AbortController();
                 const timeoutId = setTimeout(() => controller.abort(), 5000);
                 const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&accept-language=ja`;
-                
                 const response = await fetch(url, {
                     signal: controller.signal,
-                    headers: { 'User-Agent': 'GPSDailyCheckinLogger/1.1' }
+                    headers: { 'User-Agent': 'GPSDailyCheckinLogger/1.2' }
                 });
                 clearTimeout(timeoutId);
-
                 if (!response.ok) return null;
                 const data = await response.json();
-                
                 if (data && data.address) {
                     const addr = data.address;
                     const pref = addr.province || addr.state || '';
@@ -591,13 +618,63 @@
             }
         }
 
-        // --- 30分自動チェックイン制御 ---
-        async function startAutoCheckin() {
+        // --- 30分自動チェックイン制御（LocalStorage永続化対応） ---
+
+        function saveAutoState() {
+            try {
+                const state = {
+                    enabled: autoCheckinEnabled,
+                    nextTimestamp: nextCheckinTimestamp,
+                    sound: soundToggle.checked
+                };
+                localStorage.setItem(AUTO_STATE_KEY, JSON.stringify(state));
+            } catch (e) {}
+        }
+
+        function restoreAutoCheckinState(skipImmediateCheckin = false) {
+            try {
+                const raw = localStorage.getItem(AUTO_STATE_KEY);
+                if (!raw) return;
+                const state = JSON.parse(raw);
+                if (typeof state.sound === 'boolean') {
+                    soundToggle.checked = state.sound;
+                }
+                if (state.enabled) {
+                    autoCheckinEnabled = true;
+                    autoCheckinToggle.checked = true;
+                    autoTimerPanel.classList.remove('hidden');
+
+                    const now = Date.now();
+                    if (!state.nextTimestamp || now >= state.nextTimestamp) {
+                        // タブがリセットされていた間に30分以上経過していた場合
+                        nextCheckinTimestamp = now + AUTO_INTERVAL_MS;
+                        saveAutoState();
+                        if (!skipImmediateCheckin) {
+                            performCheckin('auto');
+                        }
+                    } else {
+                        nextCheckinTimestamp = state.nextTimestamp;
+                    }
+
+                    requestWakeLock();
+                    if (timerIntervalId) clearInterval(timerIntervalId);
+                    timerIntervalId = setInterval(updateAutoTimerTick, 1000);
+                    updateAutoTimerTick();
+                }
+            } catch (e) {}
+        }
+
+        function startAutoCheckin(doInitialCheckin = true) {
             autoCheckinEnabled = true;
             autoTimerPanel.classList.remove('hidden');
             nextCheckinTimestamp = Date.now() + AUTO_INTERVAL_MS;
-            showToast('30分ごとの自動チェックインを開始しました', 'info');
-            performCheckin('auto');
+            saveAutoState();
+
+            if (doInitialCheckin) {
+                showToast('30分ごとの自動チェックインを開始しました', 'info');
+                performCheckin('auto');
+            }
+
             requestWakeLock();
 
             if (timerIntervalId) clearInterval(timerIntervalId);
@@ -609,6 +686,8 @@
             autoCheckinEnabled = false;
             autoTimerPanel.classList.add('hidden');
             nextCheckinTimestamp = null;
+            saveAutoState();
+
             if (timerIntervalId) {
                 clearInterval(timerIntervalId);
                 timerIntervalId = null;
@@ -624,6 +703,7 @@
 
             if (remainingMs <= 0) {
                 nextCheckinTimestamp = now + AUTO_INTERVAL_MS;
+                saveAutoState();
                 performCheckin('auto');
                 countdownDisplay.textContent = '30:00';
             } else {
@@ -639,6 +719,7 @@
                 requestWakeLock();
                 if (nextCheckinTimestamp && Date.now() >= nextCheckinTimestamp) {
                     nextCheckinTimestamp = Date.now() + AUTO_INTERVAL_MS;
+                    saveAutoState();
                     performCheckin('auto');
                 }
             }
@@ -703,7 +784,7 @@
             timelineContainer.innerHTML = filteredLogs.map(item => {
                 const hasCoords = item.lat !== null && item.lng !== null;
                 const mapUrl = hasCoords ? `https://www.google.com/maps?q=${item.lat},${item.lng}` : '';
-                const isAuto = item.type === 'auto';
+                const isAuto = item.type === 'auto' || item.type === 'shortcut';
                 const badgeClass = isAuto 
                     ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' 
                     : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/30';
@@ -778,6 +859,10 @@
                 }
             });
 
+            copyTextToClipboard(text, `Gemini用に${targetLogs.length}件の履歴をコピーしました！`);
+        }
+
+        function copyTextToClipboard(text, successMsg) {
             const textArea = document.createElement('textarea');
             textArea.value = text;
             textArea.style.position = 'fixed';
@@ -787,7 +872,7 @@
 
             try {
                 document.execCommand('copy');
-                showToast(`Gemini用に${targetLogs.length}件の履歴をコピーしました！`, 'success');
+                showToast(successMsg, 'success');
             } catch (err) {
                 showToast('コピーに失敗しました', 'error');
             } finally {
